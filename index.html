@@ -4711,6 +4711,16 @@ footer{text-align:center;color:#59768b;font-size:11px;padding:20px}
         </div>
       </div>
 
+          <div class="form-group" style="margin:12px 0;padding:12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:9px">
+  <label for="effectiveFrom" style="font-weight:800;color:#1e40af">
+    Schedule Effective From Date · പ്രാബല്യത്തിൽ വരുന്ന തീയതി
+  </label>
+  <input type="date" id="effectiveFrom" required>
+  <small style="display:block;color:#475569;margin-top:5px">
+    The new duty schedule will apply from this date. Previous schedule will be preserved.
+  </small>
+</div>
+
       <div class="form-row">
   <div class="form-group">
     <label>Shift 1 – Start Time</label>
@@ -5652,7 +5662,16 @@ function openModal(index = -1) {
   form.reset();
 
   document.getElementById("editIndex").value = index;
+const riyadhToday = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Riyadh"
+}).format(new Date());
 
+const [year, month, day] = riyadhToday.split("-").map(Number);
+
+const tomorrow = new Date(Date.UTC(year, month - 1, day + 1));
+
+document.getElementById("effectiveFrom").value =
+  tomorrow.toISOString().slice(0, 10);
   specialDaysWorking = {};
 
   if (index >= 0) {
@@ -5928,11 +5947,25 @@ function handlePhotoUpload(e) {
 }
 
 
-function saveDoctor(e) {
+async function saveDoctor(e) {
   e.preventDefault();
   if (!isEditMode) return;
 
   let idx = parseInt(document.getElementById("editIndex").value, 10);
+let effectiveFrom = document.getElementById("effectiveFrom").value;
+
+if (!effectiveFrom) {
+  alert("Please select the Schedule Effective From Date.");
+  return;
+}
+      const minimumDate = idx >= 0
+  ? (doctors[idx].scheduleEffectiveFrom || "2026-12-05")
+  : "2026-12-05";
+
+if (effectiveFrom <= minimumDate) {
+  alert("Please select a date after the current schedule start date: " + minimumDate);
+  return;
+}
 
   let s1Start = document.getElementById("s1Start").value;
   let s1End = document.getElementById("s1End").value;
@@ -5969,6 +6002,8 @@ function saveDoctor(e) {
 
   let doc = {
     nameAr: document.getElementById("docNameAr").value.trim(),
+    doctorId: idx >= 0 ? doctors[idx].doctorId : crypto.randomUUID(),
+    scheduleEffectiveFrom: effectiveFrom,    
     name: document.getElementById("docName").value.trim().toUpperCase(),
     country: document.getElementById("docCountry").value.trim(),
     opd: document.getElementById("docOpd").value.trim(),
@@ -5980,15 +6015,52 @@ function saveDoctor(e) {
     sessions: sessions,
     specialDays: JSON.parse(JSON.stringify(specialDaysWorking)),
     consultEnd: document.getElementById("consultEnd").value || "",
-    photo: document.getElementById("docPhotoData").value
+    photo: document.getElementById("docPhotoData").value ||
+       (idx >= 0 ? doctors[idx].photo || "" : "")
   };
 
-  if (idx >= 0) doctors[idx] = doc;
-  else doctors.push(doc);
+  try {
+  if (idx >= 0) {
+    if (!cloudReady || !supabaseClient) {
+      throw new Error("Cloud is not connected.");
+    }
 
-  saveToStorage();
+    const { error } = await supabaseClient.rpc(
+      "admin_update_doctor_schedule",
+      {
+        p_doctor_id: doc.doctorId,
+        p_new_doctor: doc,
+        p_effective_from: effectiveFrom
+      }
+    );
+
+    if (error) throw error;
+
+    doctors[idx] = doc;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(doctors));
+
+    setCloudStatus("☁️ Saved to cloud · History preserved", true);
+  } else {
+    doctors.push(doc);
+    await saveToStorage();
+  }
+
   closeModal();
   render();
+
+} catch (err) {
+  console.error("Schedule save failed:", err);
+
+  setCloudStatus(
+    "⚠️ Schedule save failed: " + (err.message || "Check connection"),
+    false
+  );
+
+  alert(
+    "Schedule was not changed.\n" +
+    (err.message || "Please contact the administrator.")
+  );
+}
 }
 
 function deleteDoctor(index) {
