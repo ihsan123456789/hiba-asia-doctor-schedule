@@ -3857,7 +3857,22 @@ footer{text-align:center;color:#59768b;font-size:11px;padding:20px}
   background:#fff4e5 !important;
   border:1px solid #f4d09b !important;
 }
+/* MONTHLY CALENDAR - HISTORY NOT AVAILABLE */
+#monthModalContent .legend-history {
+  color: #64748b;
+  font-weight: 800;
+}
+#monthModalContent .cal-day.history-unavailable {
+  background: #f1f5f9 !important;
+  border: 1px dashed #94a3b8 !important;
+}
 
+#monthModalContent .cal-day.history-unavailable .cal-day-status {
+  background: #e2e8f0 !important;
+  color: #475569 !important;
+  font-weight: 900 !important;
+  font-size: 9px !important;
+}
 #monthModalContent .cal-day.on-leave .cal-day-status{
   background:#ffedd5 !important;
   color:#c2410c !important;
@@ -4667,6 +4682,10 @@ footer{text-align:center;color:#59768b;font-size:11px;padding:20px}
     <div class="modal-head"><h3 id="modalTitle">Edit Doctor</h3><button onclick="closeModal()" style="background:none;border:none;font-size:22px;cursor:pointer">×</button></div>
     <form id="doctorForm" onsubmit="saveDoctor(event)">
       <input type="hidden" id="editIndex" value="9">
+      <div class="form-group">
+  <label>Schedule Effective From Date</label>
+  <input type="date" id="effectiveFrom" required>
+</div>
       <input type="hidden" id="docPhotoData" value="">
       <div class="form-group">
         <label>Arabic Name (الاسم بالعربي - فوق الصورة)</label>
@@ -5567,14 +5586,15 @@ function setEditMode(state) {
   render();
 }
 
+
 function resetToDefault() {
   if (!isEditMode) return;
-  if (confirm("Reset all changes?")) {
-    doctors = JSON.parse(JSON.stringify(DEFAULT_DOCTORS));
-    saveToStorage();
-    render();
-  }
+
+  alert(
+    "Reset is temporarily disabled to protect doctor schedules and history."
+  );
 }
+
 
 let specialDaysWorking = {};
 
@@ -5652,7 +5672,26 @@ function openModal(index = -1) {
   form.reset();
 
   document.getElementById("editIndex").value = index;
+  const riyadhToday = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Riyadh"
+}).format(new Date());
 
+const tomorrowDate = new Date(riyadhToday + "T00:00:00Z");
+tomorrowDate.setUTCDate(tomorrowDate.getUTCDate() + 1);
+
+let defaultEffectiveFrom = tomorrowDate.toISOString().slice(0, 10);
+
+if (index >= 0) {
+  const currentStart = doctors[index].scheduleEffectiveFrom || "2026-12-05";
+
+  if (defaultEffectiveFrom <= currentStart) {
+    const nextDate = new Date(currentStart + "T00:00:00Z");
+    nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+    defaultEffectiveFrom = nextDate.toISOString().slice(0, 10);
+  }
+}
+
+document.getElementById("effectiveFrom").value = defaultEffectiveFrom;
   specialDaysWorking = {};
 
   if (index >= 0) {
@@ -5741,13 +5780,27 @@ function closeModal() { document.getElementById("doctorModal").classList.remove(
 
 let monthlyDoctorIndex = null;
 let monthlyMonthOffset = 0;
-function openMonthlySchedule(index, event, preserveMonth = false) {
+async function openMonthlySchedule(index, event, preserveMonth = false) {
   if(event && event.target && (event.target.closest('button') || event.target.closest('a'))) return;
 
 let d = doctors[index];
 if (!preserveMonth) monthlyMonthOffset = 0;
 monthlyDoctorIndex = index;
+let historyVersions = [];
 
+if (cloudReady && supabaseClient && d.doctorId) {
+  const { data, error } = await supabaseClient
+    .from("schedule_history")
+    .select("effective_from, effective_to, schedule_data")
+    .eq("doctor_id", d.doctorId)
+    .order("effective_from", { ascending: true });
+
+  if (error) {
+    console.error("Schedule history load failed:", error);
+  } else {
+    historyVersions = data || [];
+  }
+}
   document.getElementById("monthModalTitle").innerHTML =
   '<span>MONTHLY SCHEDULE</span><span dir="rtl">الجدول الشهري</span>';
 
@@ -5814,6 +5867,7 @@ let monthName = displayDate.toLocaleString('en-US', {
       <span class="legend-off">● Weekly Off</span>
       <span class="legend-none">● No Duty</span>
       <span class="legend-leave">● On Leave</span>
+      <span class="legend-history">● History Not Available</span>
     </div>
 
     <div class="cal-grid">
@@ -5850,35 +5904,60 @@ const leaveEnd = d.leaveEnd || "";
       month === now.getMonth() &&
       year === now.getFullYear();
 
-    let daySessions = getActiveSessions(d, dateObj);
-
-    let status = "not-scheduled";
-    let statusText = "NO DUTY";
-    let timeStr = "";
-
- const checkDate = [
-  dateObj.getFullYear(),
-  String(dateObj.getMonth() + 1).padStart(2, "0"),
-  String(dateObj.getDate()).padStart(2, "0")
+    const checkDate = [
+  year,
+  String(month + 1).padStart(2, "0"),
+  String(day).padStart(2, "0")
 ].join("-");
 
-if (
-  leaveStart &&
-  leaveEnd &&
-  checkDate >= leaveStart &&
-  checkDate <= leaveEnd
-) {
-  status = "on-leave";
-  statusText = "ON LEAVE";
+const currentStart = d.scheduleEffectiveFrom || "2026-12-05";
 
-} else if(offDays.includes(dayName)) {
-  status = "weekly-off";
-  statusText = "WEEKLY OFF";
+let dayDoctor = null;
 
-     } else if(daySessions.length > 0) {
-  status = "scheduled";
-  statusText = "SCHEDULED";
-  timeStr = daySessions.map(s => formatSession(s)).join("<br>");
+if (checkDate >= currentStart) {
+  dayDoctor = d;
+} else {
+  const oldVersion = historyVersions.find(v =>
+    v.effective_from <= checkDate &&
+    v.effective_to &&
+    checkDate <= v.effective_to
+  );
+
+  if (oldVersion) {
+    dayDoctor = oldVersion.schedule_data;
+  }
+}
+
+let status = "not-scheduled";
+let statusText = "NO DUTY";
+let timeStr = "";
+
+if (!dayDoctor) {
+  status = "history-unavailable";
+  statusText = "HISTORY NOT AVAILABLE";
+} else {
+  const offText = String(dayDoctor.off || "").toUpperCase().trim();
+  const offDays = offText.split(/[,;|/]+/).map(x => x.trim());
+  const leaveStart = dayDoctor.leaveStart || "";
+  const leaveEnd = dayDoctor.leaveEnd || "";
+  const daySessions = getActiveSessions(dayDoctor, dateObj);
+
+  if (
+    leaveStart &&
+    leaveEnd &&
+    checkDate >= leaveStart &&
+    checkDate <= leaveEnd
+  ) {
+    status = "on-leave";
+    statusText = "ON LEAVE";
+  } else if (offDays.includes(dayName)) {
+    status = "weekly-off";
+    statusText = "WEEKLY OFF";
+  } else if (daySessions.length > 0) {
+    status = "scheduled";
+    statusText = "SCHEDULED";
+    timeStr = daySessions.map(s => formatSession(s)).join("<br>");
+  }
 }
 
     html += `
@@ -5996,25 +6075,67 @@ if (effectiveFrom <= minimumDate) {
     sessions: sessions,
     specialDays: JSON.parse(JSON.stringify(specialDaysWorking)),
     consultEnd: document.getElementById("consultEnd").value || "",
-    photo: document.getElementById("docPhotoData").value
+    photo: document.getElementById("docPhotoData").value ||
+       (idx >= 0 ? doctors[idx].photo || "" : "")
   };
+  if (idx >= 0) {
+    const oldDoctor = doctors[idx];
 
-  if (idx >= 0) doctors[idx] = doc;
-  else doctors.push(doc);
+    const hasChanges = Object.keys(doc).some(key =>
+      key !== "scheduleEffectiveFrom" &&
+      JSON.stringify(doc[key] ?? null) !==
+      JSON.stringify(oldDoctor[key] ?? null)
+    );
 
-  saveToStorage();
+    if (!hasChanges) {
+      alert("No changes detected. Schedule history was not created.");
+      return;
+    }
+  }
+  try {
+  if (idx >= 0) {
+    if (!cloudReady || !supabaseClient) {
+      throw new Error("Cloud is not connected.");
+    }
+
+    const { error } = await supabaseClient.rpc(
+      "admin_update_doctor_schedule",
+      {
+        p_doctor_id: doc.doctorId,
+        p_new_doctor: doc,
+        p_effective_from: effectiveFrom
+      }
+    );
+
+    if (error) throw error;
+
+    doctors[idx] = doc;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(doctors));
+    setCloudStatus("☁️ Saved to cloud · History preserved", true);
+  } else {
+    doctors.push(doc);
+    await saveToStorage();
+  }
+
   closeModal();
   render();
+
+} catch (err) {
+  console.error("Schedule save failed:", err);
+  setCloudStatus("⚠️ Schedule save failed: " + (err.message || "Check connection"), false);
+  alert("Schedule was not changed.\n" + (err.message || "Please contact the administrator."));
 }
+}
+
 
 function deleteDoctor(index) {
   if (!isEditMode) return;
-  if (confirm("Delete this doctor?")) {
-    doctors.splice(index, 1);
-    saveToStorage();
-    render();
-  }
+
+  alert(
+    "Doctor deletion is temporarily disabled to protect schedule history. Please contact the administrator."
+  );
 }
+
 
 function exportHTML() {
   if (!isEditMode) return;
