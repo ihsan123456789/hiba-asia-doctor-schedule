@@ -5438,19 +5438,20 @@ function loadDoctors() {
 }
 
 async function saveToStorage() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(doctors));
-  if (!cloudReady) return;
-  try {
-    const { error } = await supabaseClient.from("schedule_data").upsert({
-      id: 1, data: doctors, updated_at: new Date().toISOString()
-    }, { onConflict: "id" });
-    if (error) throw error;
-    setCloudStatus("☁️ Saved to cloud", true);
-  } catch (err) {
-    console.error("Cloud save failed:", err);
-    setCloudStatus("⚠️ Cloud save failed: " + (err.message || "Check connection"), false);
-    alert("Cloud save failed. Your changes remain on this device only for now.\n" + (err.message || "Please contact the administrator."));
+  if (!cloudReady || !supabaseClient) {
+    throw new Error("Cloud is not connected. Doctor was not saved.");
   }
+
+  const { error } = await supabaseClient.from("schedule_data").upsert({
+    id: 1,
+    data: doctors,
+    updated_at: new Date().toISOString()
+  }, { onConflict: "id" });
+
+  if (error) throw error;
+
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(doctors));
+  setCloudStatus("☁️ Saved to cloud", true);
 }
 
 function setCloudStatus(message, ok) {
