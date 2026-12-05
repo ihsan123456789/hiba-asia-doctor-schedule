@@ -5474,9 +5474,8 @@ async function loadCloudSchedule() {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(doctors));
       render();
     } else {
-      doctors = JSON.parse(JSON.stringify(DEFAULT_DOCTORS));
-      render();
-    }
+  throw new Error("Cloud schedule is empty. Default data was not loaded to protect existing schedules.");
+}
     setCloudStatus("☁️ Connected · Live schedule", true);
     cloudReady = true;
   } catch (err) {
