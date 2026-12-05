@@ -5928,12 +5928,26 @@ function handlePhotoUpload(e) {
 }
 
 
-function saveDoctor(e) {
+async function saveDoctor(e) {
   e.preventDefault();
   if (!isEditMode) return;
 
   let idx = parseInt(document.getElementById("editIndex").value, 10);
+let effectiveFrom = document.getElementById("effectiveFrom").value;
 
+if (!effectiveFrom) {
+  alert("Please select the Schedule Effective From Date.");
+  return;
+}
+
+const minimumDate = idx >= 0
+  ? (doctors[idx].scheduleEffectiveFrom || "2026-12-05")
+  : "2026-12-05";
+
+if (effectiveFrom <= minimumDate) {
+  alert("Please select a date after the current schedule start date: " + minimumDate);
+  return;
+}
   let s1Start = document.getElementById("s1Start").value;
   let s1End = document.getElementById("s1End").value;
   let s2Start = document.getElementById("s2Start").value;
@@ -5969,6 +5983,8 @@ function saveDoctor(e) {
 
   let doc = {
     nameAr: document.getElementById("docNameAr").value.trim(),
+    doctorId: idx >= 0 ? doctors[idx].doctorId : crypto.randomUUID(),
+    scheduleEffectiveFrom: effectiveFrom,
     name: document.getElementById("docName").value.trim().toUpperCase(),
     country: document.getElementById("docCountry").value.trim(),
     opd: document.getElementById("docOpd").value.trim(),
