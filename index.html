@@ -5432,9 +5432,8 @@ function loadDoctors() {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     doctors = saved ? JSON.parse(saved) : JSON.parse(JSON.stringify(DEFAULT_DOCTORS));
-  } catch (e) {
-    doctors = JSON.parse(JSON.stringify(DEFAULT_DOCTORS));
-  }
+  } else {
+  throw new Error("Cloud schedule is empty. Default data was not loaded to protect existing schedules.");
 }
 
 async function saveToStorage() {
