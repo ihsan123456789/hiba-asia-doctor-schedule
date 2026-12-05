@@ -5652,6 +5652,10 @@ function openModal(index = -1) {
   form.reset();
 
   document.getElementById("editIndex").value = index;
+  document.getElementById("effectiveFrom").value =
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Riyadh"
+  }).format(new Date());
 
   specialDaysWorking = {};
 
