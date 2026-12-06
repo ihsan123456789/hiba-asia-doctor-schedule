@@ -4660,6 +4660,42 @@ footer{text-align:center;color:#59768b;font-size:11px;padding:20px}
     </form>
   </div>
 </div>
+      
+<div class="modal-backdrop" id="mfaModal">
+  <div class="modal modal-sm">
+    <div class="modal-head">
+      <h3>🔐 Hiba Asia Admin – MFA Setup</h3>
+    </div>
+
+    <p id="mfaInstruction">Scan this QR code using Google Authenticator.</p>
+
+    <div style="text-align:center;padding:15px">
+      <img id="mfaQrCode" alt="Authenticator QR Code"
+        style="width:220px;height:220px;max-width:100%">
+    </div>
+
+    <label>Enter 6-digit verification code</label>
+    <input
+      type="text"
+      id="mfaOtpInput"
+      inputmode="numeric"
+      autocomplete="one-time-code"
+      maxlength="6"
+      placeholder="000000"
+    >
+
+    <div class="error-text" id="mfaError"
+      style="display:none"></div>
+
+    <div class="modal-footer">
+      <button type="button" class="btn btn-reset"
+        onclick="cancelMFA()">Cancel</button>
+      <button type="button" class="btn btn-admin"
+        onclick="verifyMFA()">Verify & Enable</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-backdrop" id="recoveryModal">
   <div class="modal modal-sm">
     <div class="modal-head"><h3>🔐 Set New Admin Password</h3></div>
@@ -5406,6 +5442,8 @@ const STORAGE_KEY = "hiba_asia_doctors_schedule_v5";
 let doctors = [];
 window.hibaDoctorsDebug = () => doctors;
 let isEditMode = false;
+let pendingMfaFactorId = null;
+let pendingMfaMode = "enroll";
 
 const DAY_AR = {
   "SUNDAY": "الأحد",
@@ -5549,37 +5587,196 @@ async function saveRecoveredPassword(e) {
   }
 }
 
+async function startAdminMFA() {
+  const { data, error } = await supabaseClient.auth.mfa.listFactors();
+  if (error) throw error;
+
+  const verifiedFactor = (data.totp || []).find(
+    factor => factor.status === "verified"
+  );
+
+  const qr = document.getElementById("mfaQrCode");
+  const instruction = document.getElementById("mfaInstruction");
+  const errorBox = document.getElementById("mfaError");
+
+  errorBox.style.display = "none";
+  document.getElementById("mfaOtpInput").value = "";
+
+  if (verifiedFactor) {
+    pendingMfaFactorId = verifiedFactor.id;
+    pendingMfaMode = "challenge";
+    qr.style.display = "none";
+    instruction.textContent =
+      "Enter the 6-digit code from Google Authenticator.";
+  } else {
+    const unfinishedFactor = (data.totp || []).find(
+      factor => factor.status === "unverified"
+    );
+
+    if (unfinishedFactor) {
+      throw new Error(
+        "An incomplete MFA setup already exists. Please contact the administrator."
+      );
+    }
+
+    const { data: enrollData, error: enrollError } =
+      await supabaseClient.auth.mfa.enroll({
+        factorType: "totp",
+        friendlyName: "Hiba Asia Admin"
+      });
+
+    if (enrollError) throw enrollError;
+
+    pendingMfaFactorId = enrollData.id;
+    pendingMfaMode = "enroll";
+    qr.src = enrollData.totp.qr_code;
+    qr.style.display = "inline-block";
+    instruction.textContent =
+      "Scan this QR code using Google Authenticator.";
+  }
+
+  document.getElementById("mfaModal").classList.add("open");
+}
+
+
+async function finishAdminLoginAfterMFA() {
+  try {
+    const { data, error } =
+      await supabaseClient.auth.mfa.getAuthenticatorAssuranceLevel();
+
+    if (error) throw error;
+
+    if (data.currentLevel !== "aal2") {
+      throw new Error("MFA verification was not completed.");
+    }
+
+    document.getElementById("mfaModal").classList.remove("open");
+
+    cloudReady = false;
+    await loadCloudSchedule();
+
+    if (!cloudReady) {
+      throw new Error("Cloud schedule could not be loaded.");
+    }
+
+    pendingMfaFactorId = null;
+    setEditMode(true);
+    setCloudStatus("☁️ Admin connected · Changes auto-save", true);
+
+  } catch (err) {
+    await supabaseClient.auth.signOut();
+    pendingMfaFactorId = null;
+    cloudReady = false;
+    isEditMode = false;
+
+    document.body.classList.remove("editing");
+    document.getElementById("mfaModal").classList.remove("open");
+    document.getElementById("passwordModal").classList.add("open");
+
+    throw err;
+  }
+}
+
+
+async function verifyMFA() {
+  const code = document.getElementById("mfaOtpInput").value.trim();
+  const errorBox = document.getElementById("mfaError");
+
+  errorBox.style.display = "none";
+
+  if (!/^\d{6}$/.test(code)) {
+    errorBox.textContent = "Enter a valid 6-digit code.";
+    errorBox.style.display = "block";
+    return;
+  }
+
+  try {
+    const { data: challenge, error: challengeError } =
+      await supabaseClient.auth.mfa.challenge({
+        factorId: pendingMfaFactorId
+      });
+
+    if (challengeError) throw challengeError;
+
+    const { error: verifyError } =
+      await supabaseClient.auth.mfa.verify({
+        factorId: pendingMfaFactorId,
+        challengeId: challenge.id,
+        code
+      });
+
+    if (verifyError) throw verifyError;
+
+    await finishAdminLoginAfterMFA();
+  } catch (err) {
+    errorBox.textContent = "❌ " + (err.message || "MFA verification failed.");
+    errorBox.style.display = "block";
+  }
+}
+
+async function cancelMFA() {
+  if (pendingMfaMode === "enroll" && pendingMfaFactorId) {
+    try {
+      await supabaseClient.auth.mfa.unenroll({
+        factorId: pendingMfaFactorId
+      });
+    } catch (err) {
+      console.error("Could not clear incomplete MFA setup:", err);
+    }
+  }
+
+  pendingMfaFactorId = null;
+  document.getElementById("mfaOtpInput").value = "";
+  document.getElementById("mfaModal").classList.remove("open");
+
+  await supabaseClient.auth.signOut();
+
+  document.getElementById("passwordModal").classList.add("open");
+}
+
+
 async function verifyPassword(e) {
   e.preventDefault();
+
   const email = document.getElementById("adminEmailInput").value.trim();
   const password = document.getElementById("adminPasswordInput").value;
   const errorBox = document.getElementById("passwordError");
+
   errorBox.style.display = "none";
+
   try {
-    const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+    const { data, error } =
+      await supabaseClient.auth.signInWithPassword({ email, password });
+
     if (error) throw error;
-    const { data: adminRow, error: adminError } = await supabaseClient.from("schedule_admins").select("user_id").eq("user_id", data.user.id).maybeSingle();
+
+    const { data: adminRow, error: adminError } =
+      await supabaseClient
+        .from("schedule_admins")
+        .select("user_id")
+        .eq("user_id", data.user.id)
+        .maybeSingle();
+
     if (adminError || !adminRow) {
       await supabaseClient.auth.signOut();
-      throw new Error("This account is not registered as a Hiba Asia schedule administrator.");
+      throw new Error(
+        "This account is not registered as a Hiba Asia schedule administrator."
+      );
     }
+
     closePasswordModal();
-cloudReady = false;
+    await startAdminMFA();
 
-await loadCloudSchedule();
-
-if (!cloudReady) {
-  await supabaseClient.auth.signOut();
-  throw new Error("Cloud schedule could not be loaded. Admin edit mode is disabled for safety.");
-}
-
-setEditMode(true);
-setCloudStatus("☁️ Admin connected · Changes auto-save", true);
   } catch (err) {
+    await supabaseClient.auth.signOut();
+    document.getElementById("mfaModal").classList.remove("open");
+    document.getElementById("passwordModal").classList.add("open");
+
     errorBox.textContent = "❌ " + (err.message || "Login failed");
     errorBox.style.display = "block";
   }
 }
+
 
 function setEditMode(state) {
   isEditMode = state;
